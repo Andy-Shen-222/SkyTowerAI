@@ -44,17 +44,17 @@ def main() -> int:
     try:
         import streamlit  # noqa: F401
     except ModuleNotFoundError:
-        print("缺少 Streamlit，网页无法启动。")
-        print("请先在当前目录运行：")
+        print("Streamlit is not installed, so the app cannot start.")
+        print("Run this command in the project folder first:")
         print("  python -m pip install -r requirements.txt")
-        print("然后再运行：")
+        print("Then run:")
         print("  python run_app.py")
         return 1
 
     stop_stale_streamlit_servers()
 
-    print(f"正在启动 SkyTower AI 最新版本：{app_path}")
-    print(f"本地访问地址：http://127.0.0.1:{APP_PORT}")
+    print(f"Starting SkyTower AI latest version: {app_path}")
+    print(f"Local URL: http://127.0.0.1:{APP_PORT}")
 
     command = [
         sys.executable,
