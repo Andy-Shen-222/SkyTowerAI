@@ -1531,6 +1531,8 @@ def _render_tower_scene_reference_assets(
   let fogBands = [];
   let glassDrops = [];
   let runwayLights = [];
+  let lastApproachPhase = null;
+  let lastPrimaryFlight = null;
 
   if (backgroundSrc) {{
     bg.onload = () => {{ bgReady = true; }};
@@ -1728,9 +1730,16 @@ def _render_tower_scene_reference_assets(
     }}
   }}
 
-  function landingProgress(t) {{
-    const duration = 11.8 / motionFactor();
-    return (t % duration) / duration;
+  const APPROACH_STATUS = "LEFTBOUND_HOLD_TO_RIGHTBOUND_ROLLOUT";
+
+  function linkedApproachPhase(t) {{
+    const duration = 16.5 / motionFactor();
+    const p = (t % duration) / duration;
+    let stage = "holding";
+    if (p >= .34 && p < .52) stage = "turning";
+    else if (p >= .52 && p < .86) stage = "final";
+    else if (p >= .86) stage = "rollout";
+    return {{ p, stage, status: APPROACH_STATUS }};
   }}
 
   function drawAircraftSprite(t) {{
@@ -1743,33 +1752,108 @@ def _render_tower_scene_reference_assets(
       drawHoldingPattern(t);
       return;
     }}
-    const p = landingProgress(t);
-    const final = clamp(p / .72, 0, 1);
-    const roll = clamp((p - .72) / .28, 0, 1);
-    const e = easeInOut(final);
-    const path = runway === "18R"
-      ? {{
-          sx: W * .10, sy: H * .35, mx: W * .60, my: H * .545, ex: W * .91, ey: H * .592
-        }}
-      : {{
-          sx: W * .06, sy: H * .34, mx: W * .51, my: H * .53, ex: W * .84, ey: H * .575
-        }};
-    const x = roll > 0 ? lerp(path.mx, path.ex, roll) : lerp(path.sx, path.mx, e);
-    const y = roll > 0 ? lerp(path.my, path.ey, roll) : lerp(path.sy, path.my, e);
-    const spriteWidth = roll > 0 ? lerp(W * .285, W * .235, roll) : lerp(W * .105, W * .285, Math.pow(e, .92));
-    const angle = roll > 0 ? lerp(.012, -.01, roll) : lerp(-.095, .018, e);
-    const alpha = p < .05 ? p / .05 : .88;
-    const flare = final > .82 && final < 1;
-
-    drawFarTraffic(t, flights);
-    drawAircraftReflection(x, y, spriteWidth, p);
-    drawAircraftImage(x, y, spriteWidth, angle, alpha);
-    drawAircraftLights(x, y, spriteWidth, t);
-    if (flare) drawLandingMist(x, y + spriteWidth * .11, (final - .82) / .18);
-    if (roll > .03 && roll < .24) drawTouchdownSpray(x, y + spriteWidth * .12, roll);
+    const phase = linkedApproachPhase(t);
+    lastApproachPhase = phase;
+    lastPrimaryFlight = primary;
+    drawFarTraffic(t, flights, phase);
+    if (phase.stage === "holding" || phase.stage === "turning") {{
+      drawLeadHoldingAircraft(phase, runway, primary, t);
+    }} else {{
+      drawLandingAircraftFromHolding(phase, runway, primary, t);
+    }}
   }}
 
-  function drawAircraftImage(x, y, width, angle, alpha) {{
+  function leadApproachPose(phase, runway) {{
+    const p = phase.p;
+    const laneY = runway === "18R" ? .616 : .585;
+    const cruiseY = runway === "18R" ? .282 : .252;
+    const entry = leftTopApproachEntry(runway, cruiseY);
+    let x;
+    let y;
+    let width;
+    let angle;
+    let alpha;
+    let flip = false;
+    let finalProgress = 0;
+    let rollProgress = 0;
+
+    if (p < .34) {{
+      const q = p / .34;
+      x = lerp(W * .84, entry.x, q);
+      y = H * cruiseY + Math.sin(q * Math.PI * 2) * H * .010;
+      width = W * (.044 + Math.sin(q * Math.PI) * .007);
+      angle = .018;
+      alpha = isFog() ? .24 : .38;
+      flip = true;
+    }} else if (p < .52) {{
+      const q = easeInOut((p - .34) / .18);
+      x = lerp(entry.x, W * .22, q);
+      y = lerp(entry.y, H * (cruiseY + .105), q);
+      const bankNarrow = .34 + Math.abs(.5 - q) * 1.32;
+      width = W * .082 * bankNarrow;
+      flip = q < .56;
+      angle = flip ? lerp(.04, -.20, Math.min(1, q / .56)) : lerp(.22, -.08, (q - .56) / .44);
+      alpha = isFog() ? .28 : .48;
+    }} else if (p < .86) {{
+      const q = (p - .52) / .34;
+      const e = easeInOut(q);
+      x = lerp(W * .22, W * .44, e);
+      y = lerp(H * (cruiseY + .105), H * laneY, e);
+      width = lerp(W * .074, W * .205, Math.pow(e, .88));
+      angle = lerp(-.10, .015, e);
+      alpha = .86;
+      flip = false;
+      finalProgress = q;
+    }} else {{
+      const q = (p - .86) / .14;
+      const e = easeInOut(q);
+      x = lerp(W * .44, W * .72, e);
+      y = lerp(H * laneY, H * (laneY + .018), e);
+      width = lerp(W * .205, W * .172, e);
+      angle = lerp(.018, -.006, e);
+      alpha = .84;
+      flip = false;
+      finalProgress = 1;
+      rollProgress = q;
+    }}
+
+    return {{ x, y, width, angle, alpha, flip, finalProgress, rollProgress }};
+  }}
+
+  function leftTopApproachEntry(runway, cruiseY) {{
+    return {{
+      x: runway === "18R" ? W * .18 : W * .15,
+      y: H * (cruiseY + .012)
+    }};
+  }}
+
+  function drawLeadHoldingAircraft(phase, runway, primary, t) {{
+    const pose = leadApproachPose(phase, runway);
+    drawAircraftImage(pose.x, pose.y, pose.width, pose.angle, pose.alpha, pose.flip);
+    drawAircraftLights(pose.x, pose.y, pose.width, t, pose.flip);
+    drawDistantBeacon(
+      pose.x + (pose.flip ? -pose.width * .43 : pose.width * .43),
+      pose.y - pose.width * .012,
+      pose.width * .038,
+      t
+    );
+    return pose;
+  }}
+
+  function drawLandingAircraftFromHolding(phase, runway, primary, t) {{
+    const pose = leadApproachPose(phase, runway);
+    const flare = pose.finalProgress > .82 && pose.finalProgress < 1;
+    drawAircraftReflection(pose.x, pose.y, pose.width, phase.p);
+    drawAircraftImage(pose.x, pose.y, pose.width, pose.angle, pose.alpha, pose.flip);
+    drawAircraftLights(pose.x, pose.y, pose.width, t, pose.flip);
+    if (flare) drawLandingMist(pose.x, pose.y + pose.width * .11, (pose.finalProgress - .82) / .18);
+    if (pose.rollProgress > .03 && pose.rollProgress < .30) {{
+      drawTouchdownSpray(pose.x, pose.y + pose.width * .12, pose.rollProgress);
+    }}
+    return pose;
+  }}
+
+  function drawAircraftImage(x, y, width, angle, alpha, flip) {{
     const iw = aircraft.naturalWidth || 1;
     const ih = aircraft.naturalHeight || 1;
     const sx = iw * .015;
@@ -1780,6 +1864,7 @@ def _render_tower_scene_reference_assets(
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
+    ctx.scale(flip ? -1 : 1, 1);
     ctx.globalAlpha = alpha;
     ctx.shadowColor = "rgba(0,0,0,.55)";
     ctx.shadowBlur = 18;
@@ -1798,12 +1883,12 @@ def _render_tower_scene_reference_assets(
     ctx.restore();
   }}
 
-  function drawAircraftLights(x, y, width, t) {{
+  function drawAircraftLights(x, y, width, t, flip) {{
     ctx.save();
     ctx.globalCompositeOperation = "screen";
     const blink = Math.sin(t * 11) > 0 ? .62 : .22;
-    const noseX = x + width * .47;
-    const tailX = x - width * .45;
+    const noseX = x + (flip ? -width * .47 : width * .47);
+    const tailX = x + (flip ? width * .45 : -width * .45);
     const lightY = y - width * .015;
     let rg = ctx.createRadialGradient(noseX, lightY, 1, noseX, lightY, width * .075);
     rg.addColorStop(0, "rgba(255,245,210,.62)");
@@ -1857,6 +1942,38 @@ def _render_tower_scene_reference_assets(
     }}
   }}
 
+  function drawApproachRibbon(phase, primary) {{
+    const labels = {{
+      holding: "HOLDING LEFTBOUND",
+      turning: "TURNING RIGHT TO FINAL",
+      final: "DESCENDING TO RUNWAY / RIGHTBOUND",
+      rollout: "ROLLING OUT RIGHTBOUND"
+    }};
+    const flightNo = primary && primary.flight_no ? primary.flight_no : "AI001";
+    const label = labels[phase.stage] || labels.holding;
+    const x = 18;
+    const y = H - 68;
+    const w = Math.min(380, W * .46);
+    const h = 46;
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "rgba(4,12,20,.62)";
+    ctx.strokeStyle = "rgba(115,235,255,.32)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#8df0ff";
+    ctx.font = "900 10px Arial";
+    ctx.letterSpacing = "1.6px";
+    ctx.fillText(APPROACH_STATUS, x + 15, y + 18);
+    ctx.fillStyle = "#f3fbff";
+    ctx.font = "800 13px Arial";
+    ctx.fillText(flightNo + "  /  " + label, x + 15, y + 36);
+    ctx.restore();
+  }}
+
   function drawHoldingPattern(t) {{
     const cx = W * .60;
     const cy = H * .28;
@@ -1867,8 +1984,8 @@ def _render_tower_scene_reference_assets(
       const y = cy + Math.sin(p * Math.PI * 2) * H * .035;
       const angle = -.03 + Math.sin(p * Math.PI * 2) * .05;
       const width = W * (.055 + (i % 3) * .008);
-      drawAircraftImage(x, y, width, angle, .34);
-      drawDistantBeacon(x + width * .43, y - width * .012, width * .045, t + i);
+      drawAircraftImage(x, y, width, angle, .34, true);
+      drawDistantBeacon(x - width * .43, y - width * .012, width * .045, t + i);
     }}
   }}
 
@@ -1886,18 +2003,26 @@ def _render_tower_scene_reference_assets(
     ctx.restore();
   }}
 
-  function drawFarTraffic(t, flights) {{
+  function drawFarTraffic(t, flights, phase) {{
     const count = Math.min(7, Math.max(2, Math.floor((flights.length || 8) / 3)));
+    const primaryRunway = flights && flights[0] && flights[0].runway === "18R" ? "18R" : "18L";
+    const lead = phase ? leadApproachPose(phase, primaryRunway) : null;
     for (let i = 0; i < count; i++) {{
-      const p = (t * (.010 + i * .0025) * motionFactor() + i * .163) % 1;
-      const row = i % 3;
-      const x = lerp(W * .18, W * .86, p);
-      const y = H * (.235 + row * .055) + Math.sin(t * .5 + i) * 5;
-      const width = W * (.045 + row * .009);
-      const angle = -.025 + row * .015;
-      const alpha = isFog() ? .22 : .36;
-      drawAircraftImage(x, y, width, angle, alpha);
-      drawDistantBeacon(x + width * .43, y - width * .012, width * .038, t + i);
+      const idx = i + 1;
+      const p = (t * (.010 + idx * .0025) * motionFactor() + idx * .163) % 1;
+      const row = idx % 3;
+      const x = lerp(W * .88, W * .20, p);
+      let y = H * (.215 + row * .055) + Math.sin(t * .5 + idx) * 5;
+      let width = W * (.041 + row * .008);
+      const angle = .025 - row * .015;
+      let alpha = isFog() ? .18 : .31;
+      if (lead && Math.abs(x - lead.x) < W * .14 && Math.abs(y - lead.y) < H * .105) {{
+        y -= H * .075;
+        width *= .82;
+        alpha *= .72;
+      }}
+      drawAircraftImage(x, y, width, angle, alpha, true);
+      drawDistantBeacon(x - width * .43, y - width * .012, width * .038, t + idx);
     }}
   }}
 
@@ -1998,6 +2123,7 @@ def _render_tower_scene_reference_assets(
     drawRunwayGuidance(t);
     drawAircraftSprite(t);
     drawWeather(t, dt);
+    if (lastApproachPhase) drawApproachRibbon(lastApproachPhase, lastPrimaryFlight || {{}});
     requestAnimationFrame(frame);
   }}
 
