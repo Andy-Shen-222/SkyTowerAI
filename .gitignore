@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.log
+.streamlit/secrets.toml
+.env
+SkyTowerAI_package_stage/
+*.zip
+skytower*.png
